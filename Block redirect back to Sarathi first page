@@ -1,0 +1,162 @@
+// ==UserScript==
+// @name         Block redirect back to Sarathi first page
+// @namespace    http://tampermonkey.net/
+// @version      1.0
+// @description  Stop automatic redirect to Sarathi first authentication page so you can stay on the next page (password + DOB entry).
+// @match        https://sarathi.parivahan.gov.in/sarathiservice/*
+// @grant        none
+// ==/UserScript==
+
+(function() {
+    'use strict';
+
+    const BLOCK_URL_PART = 'authenticationaction.do?authtype=Anugnya';
+
+    function shouldBlock(url) {
+        if (!url) return false;
+        try {
+            const a = document.createElement('a');
+            a.href = url;
+            return a.href.includes(BLOCK_URL_PART) || String(url).includes(BLOCK_URL_PART);
+        } catch(e) {
+            return String(url).includes(BLOCK_URL_PART);
+        }
+    }
+
+    function showBlockNotice(targetUrl) {
+        try {
+            const id = 'tm-redirect-block-notice';
+            if (!document.getElementById(id)) {
+                const d = document.createElement('div');
+                d.id = id;
+                d.style.position = 'fixed';
+                d.style.right = '12px';
+                d.style.top = '12px';
+                d.style.zIndex = 2147483647;
+                d.style.background = 'rgba(255,255,200,0.98)';
+                d.style.border = '1px solid #e0c040';
+                d.style.padding = '8px 10px';
+                d.style.borderRadius = '6px';
+                d.style.boxShadow = '0 2px 8px rgba(0,0,0,0.15)';
+                d.style.fontSize = '13px';
+                d.style.color = '#222';
+                d.innerText = 'Redirect to first page was blocked by script — stay on current page.';
+                document.documentElement.appendChild(d);
+                setTimeout(()=>{ try{ d.remove(); } catch(e){} }, 7000);
+            }
+            console.warn('Blocked navigation to', targetUrl);
+        } catch(e){}
+    }
+
+    // Override location.assign / replace / href setter
+    try {
+        const origAssign = window.location.assign.bind(window.location);
+        window.location.assign = function(url) {
+            if (shouldBlock(url)) { showBlockNotice(url); return; }
+            return origAssign(url);
+        };
+
+        const origReplace = window.location.replace.bind(window.location);
+        window.location.replace = function(url) {
+            if (shouldBlock(url)) { showBlockNotice(url); return; }
+            return origReplace(url);
+        };
+
+        const locProto = Object.getOwnPropertyDescriptor(window.Location.prototype, 'href');
+        if (locProto && locProto.set) {
+            const originalSetter = locProto.set;
+            Object.defineProperty(window.location, 'href', {
+                configurable: true,
+                enumerable: true,
+                set: function(url) {
+                    if (shouldBlock(url)) { showBlockNotice(url); return; }
+                    return originalSetter.call(window.location, url);
+                },
+                get: function() { return locProto.get.call(window.location); }
+            });
+        }
+    } catch(e) {
+        console.warn('Error overriding location methods:', e);
+    }
+
+    // Override history methods
+    try {
+        const origPush = history.pushState;
+        history.pushState = function(state, title, url) {
+            if (shouldBlock(url)) { showBlockNotice(url); return; }
+            return origPush.apply(this, arguments);
+        };
+        const origReplaceState = history.replaceState;
+        history.replaceState = function(state, title, url) {
+            if (shouldBlock(url)) { showBlockNotice(url); return; }
+            return origReplaceState.apply(this, arguments);
+        };
+    } catch(e) {
+        console.warn('Could not override history methods:', e);
+    }
+
+    // Meta refresh remover
+    function removeMetaRefresh() {
+        const metas = document.querySelectorAll('meta[http-equiv="refresh"], meta[http-equiv="Refresh"]');
+        metas.forEach(m => {
+            const content = m.getAttribute('content') || '';
+            if (content && content.includes(BLOCK_URL_PART)) {
+                m.remove();
+                showBlockNotice('meta refresh removed');
+            }
+        });
+    }
+    removeMetaRefresh();
+    const mo = new MutationObserver(removeMetaRefresh);
+    mo.observe(document.documentElement || document.body, { childList: true, subtree: true });
+
+    // Hashchange & popstate listener
+    window.addEventListener('hashchange', () => {
+        if (shouldBlock(location.href)) {
+            history.back();
+            showBlockNotice(location.href);
+        }
+    }, true);
+
+    window.addEventListener('popstate', () => {
+        if (shouldBlock(location.href)) {
+            history.forward();
+            showBlockNotice(location.href);
+        }
+    }, true);
+
+    // Warn on unload
+    window.addEventListener('beforeunload', (e) => {
+        e.preventDefault();
+        e.returnValue = 'Are you sure you want to leave this page?';
+        return 'Are you sure you want to leave this page?';
+    });
+
+    // Intercept form submits
+    document.addEventListener('submit', (ev) => {
+        try {
+            const form = ev.target;
+            if (form && form.action && shouldBlock(form.action)) {
+                ev.preventDefault();
+                showBlockNotice(form.action);
+                alert('Submission blocked because it appeared to redirect to the first page. Disable script if you want to proceed anyway.');
+            }
+        } catch(e){}
+    }, true);
+
+    // Remove suspicious inline scripts
+    function removeInlineScripts() {
+        const scripts = document.querySelectorAll('script');
+        scripts.forEach(s => {
+            if (!s.src && s.textContent && s.textContent.includes(BLOCK_URL_PART)) {
+                s.remove();
+                showBlockNotice('removed inline script redirect');
+            }
+        });
+    }
+    removeInlineScripts();
+    const mo2 = new MutationObserver(removeInlineScripts);
+    mo2.observe(document.documentElement || document.body, { childList: true, subtree: true });
+
+    console.info('Userscript enabled: blocking redirects to first page URL containing:', BLOCK_URL_PART);
+})();
